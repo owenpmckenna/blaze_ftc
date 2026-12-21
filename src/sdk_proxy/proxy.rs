@@ -56,7 +56,7 @@ impl Proxy {
     ///returns whether the packet was actually sent
     pub fn write(&self, packet: Packet, wait: Option<&'static LynxHub>) -> bool {
         log::trace!("data from java received! ref num:{}", packet.reference_number);
-        let mut lock = self.interceptors.lock().unwrap();
+        let mut lock = self.interceptors.lock().expect("fail to lock interceptors");
         let mut packet = Some(packet);
         for interceptor in lock.iter_mut() {
             if let Some(pack) = packet {
@@ -68,10 +68,11 @@ impl Proxy {
             if let Some(wait) = wait {
                 wait.notify_send_packet(&pack);
             }
-            self.sdk_send.send(pack).unwrap();
+            self.sdk_send.send(pack).expect("sdk write channel failed: write thread probably dead");
             true
         } else {false}
     }
+    const ERR: &str = "FTC Proxy bytes channel failed";
     pub fn read(&self, len: usize) -> Vec<u8> {
         let usable = &self.sdk_receive;
         let rx = &self.sdk_buffer.1;
@@ -91,7 +92,7 @@ impl Proxy {
             let id = data.packet_id;
             let data: Vec<u8> = data.into();
             log::trace!("got packet for ftc in proxy! p id:{}, len:{}", id, data.len());
-            data.into_iter().for_each(|x| tx.send(x).unwrap());
+            data.into_iter().for_each(|x| tx.send(x).expect("read buffer channel closed?"));
         }
 
         //this is horribly hacky. The packets become misaligned here because they assume that the frame bytes
@@ -108,13 +109,13 @@ impl Proxy {
                 log::info!(
                     "READ - FTC reader status uncertain. Giving packet length since that will force reread if they were looking for frame bytes I think."
                 );
-                for i in 0..2 {
-                    let i = rx.recv().unwrap();
+                for _ in 0..2 {
+                    let i = rx.recv().expect(Self::ERR);
                     log::info!("dropping byte: {}", i);
                 }
             } else {
                 for i in 0..4 {
-                    let i = rx.recv().unwrap();
+                    let i = rx.recv().expect(Self::ERR);
                     log::info!("dropping byte: {}", i);
                 }
             }
@@ -123,16 +124,20 @@ impl Proxy {
 
         let mut temp: Vec<u8> = vec![];
         while temp.len() < len && !rx.is_empty() {
-            temp.push(rx.recv().unwrap())
+            temp.push(rx.recv().expect(Self::ERR))
         }
 
         temp
     }
     pub(crate) fn add_interceptor(&self, interceptor: Box<dyn Interceptor>) {
-        self.interceptors.lock().unwrap().push(interceptor);
+        self.interceptors.lock().expect("could not lock interceptors 0").push(interceptor);
     }
     pub(crate) fn remove_interceptors(&self) {
-        self.interceptors.lock().expect("could not lock interceptors").clear();
+        let mut lock = self.interceptors.lock().expect("could not lock interceptors 1");
+        if lock.len() > 0 {
+            log::info!("removing {} interceptors from hub", lock.len());
+        }
+        lock.clear();
     }
 }
 impl Debug for Proxy {

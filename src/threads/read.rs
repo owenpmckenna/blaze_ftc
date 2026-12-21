@@ -27,7 +27,7 @@ where
     T: Read + Send + UnwindSafe,
 {
     {
-        let core_ids = core_affinity::get_core_ids().unwrap();
+        let core_ids = core_affinity::get_core_ids().expect("fail to get core ids read");
         let worked = core_affinity::set_for_current(core_ids[0]);
         log::info!("read thread just attempted to pin to core {}. return: {}", core_ids[0].id, worked);
         log::info!("just set read thread priority: old: {:?} err: {:?}, new: {:?}",
@@ -83,7 +83,7 @@ where
         //log::trace!("-EVADEBUG- read bytes from lynx: {:?}", reading);
         match packet {
             None => {
-                //log::info!("failed to read packet");
+                log::info!("failed to read packet");
                 locked = false;
                 continue;
             }

@@ -1,4 +1,5 @@
 use std::cmp::PartialEq;
+use std::error::Error;
 use std::panic::UnwindSafe;
 use crate::control::hardware::LynxHub;
 use crate::serialization::i2c_comms::i2c_device::I2CDevice;
@@ -35,6 +36,10 @@ impl I2CDevice<OctoQuadSnapshot, OctoQuadRegisters> for OctoQuadI2C {
 	fn get_packet_utils(&self) -> (&Arc<Mutex<Vec<u8>>>, &Option<Sender<Instant>>) {
 		(&self.packets_in_flight, &self.mistake_alert_sender)
 	}
+
+	fn send_bulk_read(&self) {
+		self.fire_bulk_read_request();
+	}
 }
 impl OctoQuadI2C {
 	pub fn new(hub: &'static LynxHub, bus: u8, i2c_addr: u8, read_mode: ReadMode) -> Self {
@@ -49,7 +54,8 @@ impl OctoQuadI2C {
 	}
 	pub fn fire_bulk_read_request(&self) {
 		log::trace!("firing octoquad bulk read req");
-		let cmd = self.get_read_cmd();
+		let (start, end) = OctoQuadRegisters::get_from_readmode(self.read_mode);
+		let cmd = self.get_read_cmd_for_registers(start, end);
 		let pif = self.hub.send_lynx_packet(cmd);
 		self.add_pif(pif);
 	}
@@ -65,9 +71,6 @@ impl OctoQuadI2C {
 		Box::new(move || {
 			quad.fire_bulk_read_request();
 		})
-	}
-	pub const fn get_read_cmd(&self) -> LynxCommand {
-		self.get_read_cmd_for_registers(LOCALIZER_STATUS, LOCALIZER_CRC16)
 	}
 	pub const fn get_read_cmd_for_registers(&self, start: OctoQuadRegisters, end: OctoQuadRegisters) -> LynxCommand {
 		let start_addr = start.addr();
@@ -109,27 +112,34 @@ pub struct OctoQuadSnapshot {
 	pub localizer: Option<OctoQuadLocalizerData>,
 	pub positions: Option<EncoderPosSnapshot>,
 	pub velocities: Option<EncoderVelSnapshot>,
+	pub enc_crc: Option<u16>
 }
-impl From<(u8, Vec<u8>)> for OctoQuadSnapshot {
-	fn from((rm, value): (u8, Vec<u8>)) -> Self {
+impl TryFrom<(u8, Vec<u8>)> for OctoQuadSnapshot {
+	fn try_from((rm, value): (u8, Vec<u8>)) -> Result<Self, Self::Error> {
 		let mut data = value.as_slice();
 		let rm = ReadMode::from_bits_truncate(rm);
 		let ld = if rm.contains(ReadMode::LOCALIZER) {
 			let ld = OctoQuadLocalizerData::from(data);
-			data = &data[13..];
-			Some(ld)
+			data = &data.get(15..).ok_or("bad data 0")?;
+			Some(ld.expect("octoquad decode failed"))
 		} else {None};
 		let pos: Option<EncoderPosSnapshot> = if rm.contains(ReadMode::POSITIONS) {
-			let ld = *bytemuck::try_from_bytes(&data[0..32]).unwrap();
-			data = &data[32..];
+			let ld: EncoderPosSnapshot = bytemuck::pod_read_unaligned(&data[0..32]);
+			data = &data.get(32..).ok_or("bad data 1")?;
 			Some(ld)
 		} else {None};
 		let vel: Option<EncoderVelSnapshot> = if rm.contains(ReadMode::VELOCITY) {
-			let ld = *bytemuck::try_from_bytes(&data[0..16]).unwrap();
+			let ld: EncoderVelSnapshot = bytemuck::pod_read_unaligned(&data[0..16]);
+			data = &data.get(16..).ok_or("bad data 2")?;
 			Some(ld)
 		} else {None};
-		Self {localizer: ld, positions: pos, velocities: vel}
+		let crc = if data.len() == 2 {
+			Some(u16::from_le_bytes(data.get(0..2).ok_or("bad data 3")?.try_into().unwrap()))
+		} else {None};
+		Ok(Self {localizer: ld, positions: pos, velocities: vel, enc_crc: crc})
 	}
+
+	type Error = &'static str;
 }
 impl Into<Vec<u8>> for OctoQuadSnapshot {
 	fn into(self) -> Vec<u8> {
@@ -142,6 +152,9 @@ impl Into<Vec<u8>> for OctoQuadSnapshot {
 		}
 		if let Some(it) = &self.velocities {
 			total.extend_from_slice(&bytes_of(it));
+		}
+		if let Some(it) = &self.enc_crc {
+			total.extend_from_slice(&it.to_le_bytes());
 		}
 		total
 	}
@@ -158,18 +171,18 @@ pub struct OctoQuadLocalizerData {
 	pub crc: u16,
 }
 impl OctoQuadLocalizerData {
-	fn from(value: &[u8]) -> Self {
+	fn from(value: &[u8]) -> Result<Self, Box<dyn Error>> {
 		const SCALAR_LOCALIZER_HEADING_VELOCITY: f32 = 1.0/600.0;
 		const SCALAR_LOCALIZER_HEADING: f32 = 1.0/5000.0;
-		let localizer_status = value[0].try_into().unwrap();
-		let vel_x_mm_s = i16::from_le_bytes(value[1..3].try_into().unwrap());
-		let vel_y_mm_s = i16::from_le_bytes(value[3..5].try_into().unwrap());
-		let vel_heading_rad_s = i16::from_le_bytes(value[5..7].try_into().unwrap()) as f32 * SCALAR_LOCALIZER_HEADING_VELOCITY;
-		let pos_x_mm = i16::from_le_bytes(value[7..9].try_into().unwrap());
-		let pos_y_mm = i16::from_le_bytes(value[9..11].try_into().unwrap());
-		let heading_rad = i16::from_le_bytes(value[11..13].try_into().unwrap()) as f32 * SCALAR_LOCALIZER_HEADING;
-		let crc = u16::from_le_bytes(value[13..15].try_into().unwrap());
-		Self {localizer_status, vel_x_mm_s, vel_y_mm_s, vel_heading_rad_s, pos_x_mm, pos_y_mm, heading_rad, crc}
+		let localizer_status = value[0].try_into()?;
+		let vel_x_mm_s = i16::from_le_bytes(value[1..3].try_into()?);
+		let vel_y_mm_s = i16::from_le_bytes(value[3..5].try_into()?);
+		let vel_heading_rad_s = i16::from_le_bytes(value[5..7].try_into()?) as f32 * SCALAR_LOCALIZER_HEADING_VELOCITY;
+		let pos_x_mm = i16::from_le_bytes(value[7..9].try_into()?);
+		let pos_y_mm = i16::from_le_bytes(value[9..11].try_into()?);
+		let heading_rad = i16::from_le_bytes(value[11..13].try_into()?) as f32 * SCALAR_LOCALIZER_HEADING;
+		let crc = u16::from_le_bytes(value[13..15].try_into()?);
+		Ok(Self {localizer_status, vel_x_mm_s, vel_y_mm_s, vel_heading_rad_s, pos_x_mm, pos_y_mm, heading_rad, crc})
 	}
 	fn into(&self) -> Vec<u8> {
 		const SCALAR_LOCALIZER_HEADING_VELOCITY: f32 = 1.0/600.0;
@@ -181,7 +194,8 @@ impl OctoQuadLocalizerData {
 		start.extend_from_slice(&((self.vel_heading_rad_s / SCALAR_LOCALIZER_HEADING_VELOCITY) as i16).to_le_bytes());
 		start.extend_from_slice(&self.pos_x_mm.to_le_bytes());
 		start.extend_from_slice(&self.pos_y_mm.to_le_bytes());
-		start.extend_from_slice(&((self.heading_rad / SCALAR_LOCALIZER_HEADING_VELOCITY) as i16).to_le_bytes());
+		start.extend_from_slice(&((self.heading_rad / SCALAR_LOCALIZER_HEADING) as i16).to_le_bytes());
+		start.extend_from_slice(&self.crc.to_le_bytes());
 		start
 	}
 }
@@ -300,28 +314,55 @@ impl OctoQuadRegisters {
 		}
 		if rm.contains(ReadMode::VELOCITY) {
 			start.min(ENCODER_0_VELOCITY);
-			end.max(ENCODER_7_VELOCITY);
+			end.max(ENCODER_DATA_CRC16);
 		}
 		(start, end)
 	}
 	const fn addr(&self) -> u8 {*self as u8}
 	const fn get_len(&self) -> u8 {
-		let mut iter = [CHIP_ID, FIRMWARE_VERSION_MAJOR, FIRMWARE_VERSION_MINOR, FIRMWARE_VERSION_ENGINEERING, COMMAND, COMMAND_DAT_0, COMMAND_DAT_1, COMMAND_DAT_2, COMMAND_DAT_3, COMMAND_DAT_4, COMMAND_DAT_5, COMMAND_DAT_6,
-			LOCALIZER_YAW_AXIS, LOCALIZER_STATUS, LOCALIZER_VX, LOCALIZER_VY, LOCALIZER_VH, LOCALIZER_X, LOCALIZER_Y, LOCALIZER_H, LOCALIZER_CRC16,
-			ENCODER_0_POSITION, ENCODER_1_POSITION, ENCODER_2_POSITION, ENCODER_3_POSITION, ENCODER_4_POSITION, ENCODER_5_POSITION, ENCODER_6_POSITION, ENCODER_7_POSITION,
-			ENCODER_0_VELOCITY, ENCODER_1_VELOCITY, ENCODER_2_VELOCITY, ENCODER_3_VELOCITY, ENCODER_4_VELOCITY, ENCODER_5_VELOCITY, ENCODER_6_VELOCITY, ENCODER_7_VELOCITY,
-			ENCODER_DATA_CRC16, ];
-		let mut i = 0;
-		loop {
-			let it = iter[i];
-			if it as u8 == UNKNOWN as u8 {
-				return 0
-			}
-			if it as u8 == *self as u8 {
-				let next = iter[i + 1];
-				return (next as u8) - (it as u8)
-			}
-			i += 1;
+		match self {
+			CHIP_ID
+			| FIRMWARE_VERSION_MAJOR
+			| FIRMWARE_VERSION_MINOR
+			| FIRMWARE_VERSION_ENGINEERING
+			| COMMAND
+			| COMMAND_DAT_0
+			| COMMAND_DAT_1
+			| COMMAND_DAT_2
+			| COMMAND_DAT_3
+			| COMMAND_DAT_4
+			| COMMAND_DAT_5
+			| COMMAND_DAT_6
+			| LOCALIZER_YAW_AXIS
+			| LOCALIZER_STATUS => 1,
+
+			LOCALIZER_VX
+			| LOCALIZER_VY
+			| LOCALIZER_VH
+			| LOCALIZER_X
+			| LOCALIZER_Y
+			| LOCALIZER_H
+			| LOCALIZER_CRC16
+			| ENCODER_0_VELOCITY
+			| ENCODER_1_VELOCITY
+			| ENCODER_2_VELOCITY
+			| ENCODER_3_VELOCITY
+			| ENCODER_4_VELOCITY
+			| ENCODER_5_VELOCITY
+			| ENCODER_6_VELOCITY
+			| ENCODER_7_VELOCITY
+			| ENCODER_DATA_CRC16 => 2,
+
+			ENCODER_0_POSITION
+			| ENCODER_1_POSITION
+			| ENCODER_2_POSITION
+			| ENCODER_3_POSITION
+			| ENCODER_4_POSITION
+			| ENCODER_5_POSITION
+			| ENCODER_6_POSITION
+			| ENCODER_7_POSITION => 4,
+
+			UNKNOWN => 0,
 		}
 	}
 }

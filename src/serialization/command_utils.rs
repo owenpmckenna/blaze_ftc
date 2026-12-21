@@ -109,7 +109,7 @@ impl Module {
         let req_cmd = Command::QueryInterface(QueryInterfaceData::new_deka());
         let req_packet = Packet::new(req_cmd, id, 0);
         log::info!("about to try and get module info for id {}", id);
-        out.send(req_packet.into()).unwrap();
+        out.send(req_packet.into()).expect("couldn't send query interface packet");
         let pack = Self::try_get_packet(receiver);
         log::info!("got module info for id {}, {}", id, pack);
         Self::from_deka_discovery(id, &pack, is_parent)

@@ -2,7 +2,7 @@ use crate::control::robot::{BulkReadHandler, Robot};
 use crate::serialization::i2c_comms::i2c_device::I2CDeviceHandler;
 use crate::serialization::i2c_comms::pinpoint_i2c::{PinpointI2C, PinpointRegister, PinpointSnapshot};
 use crate::{catch, get_servo_hubs_init_data, BLAZEFTC_CLASS, JAVA_VM, HUB_1};
-use crossbeam_channel::{select, unbounded, Receiver, Sender, TryRecvError};
+use crossbeam_channel::{select, unbounded, Receiver, Sender, TryRecvError, RecvError};
 use jni::errors::Error;
 use jni::objects::{JByteArray, JClass, JObject, JString};
 use jni::{jni_sig, jni_str, Env, JValue};
@@ -106,7 +106,7 @@ pub struct JNICrossOctoQuadHandler {
 impl I2CDeviceHandler<OctoQuadI2C, OctoQuadSnapshot, OctoQuadRegisters> for JNICrossOctoQuadHandler {
     fn handle(&mut self, _: &Robot, device: &mut Box<OctoQuadI2C>, data: &OctoQuadSnapshot) {
         if self.datas < 5 {
-            log::info!("got a pinpoint data! {}", self.datas)
+            log::info!("got a i2c data! {}", self.datas)
         }
         handle_keep_sending(&self.resend_rx, &mut self.sending);
         if self.sending && !self.scheduled {
@@ -122,7 +122,7 @@ impl I2CDeviceHandler<OctoQuadI2C, OctoQuadSnapshot, OctoQuadRegisters> for JNIC
 }
 impl JNICrossOctoQuadHandler {
     pub fn put_on_robot(robot: &mut Robot, orders: &mut Vec<Order>) -> Option<()> {
-        log::info!("running jni put on robot: {:?}, {:?}, {:?}, {:?}, {:?}",
+        log::info!("running jni oc put on robot: {:?}, {:?}, {:?}, {:?}, {:?}",
             robot.get_property("internalOctoquadHub"),
             robot.get_property("internalOctoquadBus"),
             robot.get_property("internalOctoquadCallbackName"),
@@ -133,7 +133,7 @@ impl JNICrossOctoQuadHandler {
             robot.hub_0
         } else { robot.hub_1? };
 
-        log::info!("abt to get pinpoint bus id");
+        log::info!("abt to get octoquad bus id");
         let mut octoquad = if let Ok(bus_id) = robot.get_property("internalOctoquadBus")?.parse::<u8>() {
             //0 <= bus_id <= 4, I think
             //i2c addr is hardcoded
@@ -151,7 +151,7 @@ impl JNICrossOctoQuadHandler {
             orders.push(order);
             true
         } else {
-            log::info!("firing pinpoint!");
+            log::info!("firing octoquad!");
             octoquad.fire_bulk_read_request();
             false
         };
@@ -290,7 +290,7 @@ fn java_thread<T>(env: &mut Env, name: String, resend_tx: Sender<bool>, data_rx:
         .new_string(name)
         .expect("could not create java string - pinpoint jni");
 
-    let arr = env.byte_array_from_slice(&vec![0b0; 40])
+    let arr = env.byte_array_from_slice(&vec![0b0; 256])
         .expect("could not create java bytes - pinpoint jni");
     let mut running = true;
     while running {
@@ -304,11 +304,17 @@ fn java_thread<T>(env: &mut Env, name: String, resend_tx: Sender<bool>, data_rx:
                     while !data_rx.is_empty() {
                         msg = data_rx.recv();
                     }
-                    let msg: T = msg.unwrap();
+                    let msg: T = match msg {
+                        Ok(it) => {it}
+                        Err(it) => {
+                            log::info!("java closure thread got `{}`, this is probably normal, exiting...", it);
+                            return;
+                        }
+                    };
                     let in_bytes = msg.into();
                     let in_bytes: Vec<jbyte> = in_bytes.into_iter().map(|it| it as jbyte).collect();
                     arr.set_region(env, 0, in_bytes.as_slice())
-                        .expect("could not set region in pinpoint 0");
+                        .expect("could not set region in java_thread 0");
 
                     let output = env.call_static_method(&blazeftc_class, jni_str!("sendBytes"),
                             jni_sig!("(Ljava/lang/String;[B)[B"),

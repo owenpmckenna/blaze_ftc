@@ -10,7 +10,9 @@ use crate::catch;
 
 const BYTES_PER_SEC: f64 = 460800f64 / 10f64;
 const BYTES_PER_MILLIS: f64 = BYTES_PER_SEC / 1000f64;
-pub static SEND_SATURATION: AtomicU64 = AtomicU64::new(0);//fraction. when using this, conv to f32/64 and div by 256
+static USE: AtomicU64 = AtomicU64::new(0);
+pub static SEND_SATURATION_0: AtomicU64 = AtomicU64::new(0);//fraction. when using this, conv to f32/64 and div by 256
+pub static SEND_SATURATION_1: AtomicU64 = AtomicU64::new(0);
 const PERCENTAGE: f64 = 0.002;//not a percentage, it's out of SendSaturationType::MAX
 //something is scuffed. we were seeing like, 200% write speeds that *cannot* happen.
 
@@ -19,6 +21,8 @@ pub fn generate_write_threads<T>(mut port: T, running: &'static AtomicBool) -> S
 where
     T: Write + Send + 'static + UnwindSafe,
 {
+    let atomic = USE.fetch_add(1, Ordering::SeqCst);
+    let mut packet = 0;
     let (write_sender, write_receiver) = unbounded::<Packets>();
     thread::spawn(move || {
         catch(move || {
@@ -53,7 +57,7 @@ where
                 let datas: Vec<u8> = Packet::conv_byte_vec(x);
                 log::trace!("-EVADEBUG- write bytes to lynx: {:?}", datas);
                 let len = datas.len();
-                port.write_all(datas.as_slice()).unwrap();
+                port.write_all(datas.as_slice()).expect("couldn't write data to SerialPort");
 
                 lens[lens_id % lens.len()] = (Instant::now(), len);
                 lens_id += 1;
@@ -73,7 +77,15 @@ where
                 let saturation = bytes_per_millis / BYTES_PER_MILLIS;
                 let avg_saturation = saturation * PERCENTAGE
                     + f64::from_bits(SEND_SATURATION.load(Ordering::SeqCst)) * (1.0 - PERCENTAGE);*/
-                SEND_SATURATION.store(avg_saturation.to_bits(), Ordering::SeqCst);
+                if atomic == 0 {
+                    SEND_SATURATION_0.store(avg_saturation.to_bits(), Ordering::SeqCst)
+                } else {
+                    SEND_SATURATION_1.store(avg_saturation.to_bits(), Ordering::SeqCst)
+                }
+                if packet % 2000 == 0 {
+
+                }
+                packet += 1;
                 start = Instant::now();
             }
         }, "hw send");

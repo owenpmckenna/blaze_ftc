@@ -84,6 +84,10 @@ impl Robot {
         let init = self.initializer.expect("no initializer found");
         self.initializer = None;
         log::info!("running init function");
+        while let Ok(_) = self.hub_0.receiver.try_recv() {}
+        if let Some(h1) = self.hub_1 {
+            while let Ok(_) = h1.receiver.try_recv() {}
+        }
         init(&mut self);
         log::info!("ran init function");
 
@@ -147,14 +151,14 @@ impl Robot {
     fn run(&self) {
         let never = never();
         select! {
-            recv(self.target_receiver.as_ref().unwrap()) -> msg => {
+            recv(self.target_receiver.as_ref().expect("fail to get target rx")) -> msg => {
                 log::trace!("got new target");
-                let data: Box<dyn ThreadSafe> = msg.unwrap();
+                let data: Box<dyn ThreadSafe> = msg.expect("target rx data bad");
                 self.put_target(data);
             }
             recv(self.gamepad_receiver) -> msg => {
                 log::trace!("got new gp");
-                let data = msg.unwrap();
+                let data = msg.expect("gp rx data bad");
                 let mut gp0 = Gamepad::new();
                 gp0.read_into(data.0.as_slice());
                 let mut gp1 = Gamepad::new();
@@ -166,19 +170,19 @@ impl Robot {
             }
             recv(self.hub_0.receiver) -> msg => {
                 log::trace!("got new packet");
-                let data = msg.unwrap();
+                let data = msg.expect("hub0 rx bad");
                 self.handle_packet(data);
             }
             recv(self.get_hub_1_receiver(&never)) -> msg => {
                 log::trace!("got new packet - hub 2");
-                let data = msg.unwrap();
+                let data = msg.expect("hub1 rx bad");
                 self.handle_packet(data);
             }
             recv(get_property_channels().1) -> msg => {
-                let (key, value) = msg.unwrap();
+                let (key, value) = msg.expect("property rx bad");
                 log::info!("got new property - key `{}`, value `{}`", key, value);
                 self.property_handlers.iter().for_each(|it| {
-                    it.lock().unwrap().update(&self, &key, &value);
+                    it.lock().expect("property map lock bad").update(&self, &key, &value);
                 });
             }
             recv(Self::kill_channel().1) -> _ => {
@@ -199,7 +203,7 @@ impl Robot {
                     let _ = i.send(());//just swallow any disconnect errors
                 }
                 for i in &self.on_kill_handlers {
-                    i.lock().unwrap().on_kill(&self);
+                    i.lock().expect("kill mutex bad").on_kill(&self);
                 }
                 reset_properties();
             }
@@ -235,18 +239,17 @@ impl Robot {
                     match data {
                         None => {}
                         Some(it) => {
-                            let mut device = i2c.lock().unwrap();
+                            let mut device = i2c.lock().expect("couldn't lock i2c device");
                             data = device.maybe_consume_packet(&self, it);
                         }
                     };
                 }
-                if data.is_none() || self.hub_1.is_none() {
-                    return;
-                }
-                log::trace!("handling packet 1 rn{}", data.as_ref().unwrap().reference_number);
-                match self.hub_1.as_ref().unwrap().should_consume(data.as_ref().unwrap()) {
+                let (data, hub1) = if let Some(t) = data.zip(self.hub_1) {
+                    t
+                } else {return};
+                match hub1.should_consume(&data) {
                     None => {
-                        Some(data.unwrap())
+                        Some(data)
                     }
                     Some(it) => {
                         for x in 0..self.hub_1_handlers.len() {
@@ -274,7 +277,7 @@ impl Robot {
     pub fn add_on_kill_handler<D>(&mut self, func: D) where D: OnKillHandler + 'static {
         self.on_kill_handlers.push(Box::new(Mutex::new(func)));
     }
-    pub fn add_i2c_device<Device: 'static, T: 'static, R: 'static>(&mut self, device: Box<Device>, handlers: Vec<Box<dyn I2CDeviceHandler<Device, T, R>>>) where Device: I2CDevice<T, R>, R: Into<u8>, T: From<(u8, Vec<u8>)> {
+    pub fn add_i2c_device<Device: 'static, T: 'static, R: 'static>(&mut self, device: Box<Device>, handlers: Vec<Box<dyn I2CDeviceHandler<Device, T, R>>>) where Device: I2CDevice<T, R>, R: Into<u8>, T: TryFrom<(u8, Vec<u8>)> {
         let both = I2CDevicePair { device, handlers };
         self.i2c_devices.push(Mutex::new(Box::new(both)));
     }
@@ -302,7 +305,7 @@ impl Robot {
         write.insert((*state).as_any().type_id(), state);
     }
     pub fn send_state_update<T>(&self, s: T) where T: ThreadSafe {
-        self.state_updater.as_ref().unwrap().send(Box::new(s)).unwrap();
+        self.state_updater.as_ref().expect("fail to get state updater").send(Box::new(s)).expect("failed to send on state updater");
     }
     pub(crate) fn catch_user_function<F, R>(func: F, error_func: R, telemetry: &Telemetry) where F: FnOnce() -> () + UnwindSafe, R: FnOnce() -> String {
         let result = catch_unwind(func);
@@ -325,11 +328,11 @@ impl Robot {
         }
     }
     pub fn add_proxy_interceptor_hub_0<D>(&mut self, func: D) where D: SdkPacketHandler + 'static {
-        let list = self.proxy_interceptors_init_hub_0.as_mut().unwrap();
+        let list = self.proxy_interceptors_init_hub_0.as_mut().expect("couldn't grab proxy interceptors 0");
         list.push(Box::new(func));
     }
     pub fn add_proxy_interceptor_hub_1<D>(&mut self, func: D) where D: SdkPacketHandler + 'static {
-        let list = self.proxy_interceptors_init_hub_1.as_mut().unwrap();
+        let list = self.proxy_interceptors_init_hub_1.as_mut().expect("couldn't grab proxy interceptors 1");
         list.push(Box::new(func));
     }
     pub fn try_get_proxies(&self) -> Vec<&Proxy> {
@@ -406,7 +409,7 @@ impl MainThread {
     ///this both sets the local target and sends it over.
     pub fn put_target<T>(&mut self, target: T) where T: ThreadSafe{
         self.maybe_panic();
-        self.target_sender.send(target.clone_box()).unwrap();
+        self.target_sender.send(target.clone_box()).expect("couldn't send target");
         log::trace!("mainthread storing typeid: {:?}", target.type_id());
         self.target.insert(target.type_id(), Box::new(target));
     }
@@ -444,7 +447,7 @@ impl MainThread {
     }
     fn process(&mut self, data: Box<dyn ThreadSafe>) -> Box<dyn ThreadSafe> {
         //take them out, use them, reinsert them. whyyyyyyy
-        let processors = self.processors.take().unwrap();
+        let processors = self.processors.take().expect("couldn't take processors");
         for x in &processors {
             x(self, &data);
         }

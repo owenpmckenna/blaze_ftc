@@ -1,5 +1,3 @@
-#![feature(associated_type_defaults)]
-
 pub mod serialization;
 pub mod threads;
 pub mod sdk_proxy;
@@ -87,17 +85,17 @@ fn setup_port(port: impl AsRef<Path>) -> (Sender<Packets>, Receiver<Packet>, Pro
         settings.set_flow_control(FlowControl::None);
         Ok(settings)
     })
-        .unwrap();
-    port.set_read_timeout(Duration::from_hours(24)).unwrap(); //may not always have data.
+        .expect("could not set up SerialPort");
+    port.set_read_timeout(Duration::from_hours(24)).expect("could not set SerialPort timeout"); //may not always have data.
     attempt_speedup_fd(port.as_raw_fd());
     log::info!("acquired port...");
 
     RUNNING.store(true, Ordering::SeqCst);
 
-    let read_rx = generate_read_threads(port.try_clone().unwrap(), &RUNNING);
+    let read_rx = generate_read_threads(port.try_clone().expect("couldn't clone SP"), &RUNNING);
     //reg_read_rx will not be used for this level of testing.
 
-    let write_tx = generate_write_threads(port.try_clone().unwrap(), &RUNNING);
+    let write_tx = generate_write_threads(port.try_clone().expect("couldn't clone SP"), &RUNNING);
     //reg_write_tx not used here
 
     Proxy::new(write_tx, read_rx, &RUNNING, 0)
@@ -108,14 +106,14 @@ fn setup_usb_port() -> (Sender<Packets>, Receiver<Packet>, Proxy) {
     Proxy::new(write_tx, read_rx, &RUNNING, 1)
 }
 fn initializeMostHw(env: &mut Env, telemetry: JObject) -> Result<(), jni::errors::Error> {
-    BLAZEFTC_CLASS.get_or_init(|| env.new_global_ref(telemetry).unwrap());
+    BLAZEFTC_CLASS.get_or_init(|| env.new_global_ref(telemetry).expect("couldn't create global Tele ref"));
     {
         let svh = get_servo_hubs_init_data();
         let hubs = SERVO_HUBS.get_or_init(|| svh.clone()).len();
         log::info!("remembered {} s hubs", hubs);
     }
 
-    let vm = env.get_java_vm().unwrap();
+    let vm = env.get_java_vm()?;
     match JAVA_VM.set(vm) {
         Ok(_) => { log::info!("stored javavm!") }
         Err(it) => { log::error!("could not store javavm!") }
@@ -146,7 +144,7 @@ fn initializeMostHw(env: &mut Env, telemetry: JObject) -> Result<(), jni::errors
     if let Some(it) = EX_HUB_MODULE_INIT_DATA.get() {
         log::info!("Found expansion hub.");
         if it.0 == HubLocation::RS485 {
-            let ctrl_hub = HUB_0.get().unwrap();
+            let ctrl_hub = HUB_0.get().expect("init says no HUB0?");
             let ex_hub_module = Module::generate_module(it.1 as u8, false, &ctrl_hub.sender, &ctrl_hub.receiver);
             let ex_hub = LynxHub::new(ex_hub_module, write_tx, UnderlyingHw::OtherHub(ctrl_hub), read_rx, true);
             HUB_1.set(ex_hub).expect("could not set ex hub!");
@@ -214,9 +212,9 @@ pub extern "system" fn Java_dev_anygeneric_blazeftc_BlazeFTC_run(
 ) {
     catch(|| {
         set_allowed_to_send_dangerous_packets(true);
-        let hub_0 = HUB_0.get().expect("no packet receiver");
+        let hub_0 = HUB_0.get().expect("You didn't initialize Blaze!");
         let hub_1 = HUB_1.get();//may not exist, don't expect it
-        let gp_channels = GAMEPAD_CHANNELS.get().expect("failed to unwrap gamepad channels");
+        let gp_channels = GAMEPAD_CHANNELS.get().expect("failed to get gamepad channels");
         let telemetry = TELEMETRY.get_or_init(|| Telemetry::new(IS_RUNNING.get_or_init(|| AtomicBool::new(true))));
         let function = INITFUNC.get().expect("No initfunc!");
         log::info!("handing over control to user code!!!");
@@ -292,7 +290,7 @@ pub type ServoModuleParent = u8;
 static SERVO_HUBS_INIT_DATA: OnceLock<Mutex<Vec<(ServoModule,ServoModuleParent)>>> = OnceLock::new();
 static SERVO_HUBS: OnceLock<Vec<(ServoModule, ServoModuleParent)>> = OnceLock::new();
 fn get_servo_hubs_init_data() -> MutexGuard<'static, Vec<(ServoModule, ServoModuleParent)>> {
-    SERVO_HUBS_INIT_DATA.get_or_init(|| Mutex::new(vec![])).lock().unwrap()
+    SERVO_HUBS_INIT_DATA.get_or_init(|| Mutex::new(vec![])).lock().expect("fail to lock servo hub init data")
 }
 ///get the lynx hub parent id of the servo module if one exists
 pub fn get_servo_module_parent(smodule: ServoModule) -> Option<ServoModuleParent> {
@@ -322,16 +320,16 @@ pub(crate) fn catch<F, R>(func: F, name: &str) -> R where F: FnOnce() -> R + Unw
     match result {
         Ok(it) => {it}
         Err(it) => {
-            log::error!("error while {}!", name);
+            log::error!("CRITICAL - error while {}!", name);
             log::info!("error while {}!", name);
             if let Some(s) = it.downcast_ref::<&str>() {
-                log::error!("Caught panic: {}", s);
+                log::error!("CRITICAL - Caught panic: {}", s);
                 log::info!("Caught panic: {}", s)
             } else if let Some(s) = it.downcast_ref::<String>() {
-                log::error!("Caught panic: {}", s);
+                log::error!("CRITICAL - Caught panic: {}", s);
                 log::info!("Caught panic: {}", s);
             } else {
-                log::error!("Caught unknown panic type");
+                log::error!("CRITICAL - Caught unknown panic type");
                 log::info!("Caught unknown panic type");
             }
 
@@ -358,7 +356,7 @@ pub extern "system" fn Java_dev_anygeneric_blazeftc_BlazeFTC_write(
     env.with_env(|env| -> Result<_, jni::errors::Error> {
         catch(|| {
             log::trace!("writing...");
-            let bytes: Vec<u8> = env.convert_byte_array(buffer).unwrap();
+            let bytes: Vec<u8> = env.convert_byte_array(buffer).expect("write fail to get Vec<u8> from java bytes");
             log::trace!("Received data from java! (len={})", bytes.len());
             log::trace!("-EVADEBUG- abt to write bytes from java: {:?} and get lock", bytes);
             if let Some(it) = Packet::from_data(bytes.as_slice()) {
@@ -393,10 +391,10 @@ pub extern "system" fn Java_dev_anygeneric_blazeftc_BlazeFTC_gamepad(
     gp2: JByteArray,
 ) {
     env.with_env(|env| -> Result<_, jni::errors::Error> {
-        let bytes0 = env.convert_byte_array(gp1).unwrap();
-        let bytes1 = env.convert_byte_array(gp2).unwrap();//thanks @AS1624
-        let channel = GAMEPAD_CHANNELS.get().unwrap();
-        channel.0.send((bytes0, bytes1)).unwrap();
+        let bytes0 = env.convert_byte_array(gp1).expect("gp bytes 0 fail (JVM -> Rust)");
+        let bytes1 = env.convert_byte_array(gp2).expect("gp bytes 1 fail (JVM -> Rust)");//thanks @AS1624
+        let channel = GAMEPAD_CHANNELS.get().expect("fail to get gamepad channels");
+        channel.0.send((bytes0, bytes1)).expect("couldn't send gamepad bytes");
         Ok(())
     }).resolve::<ThrowRuntimeExAndDefault>();
 }
@@ -473,10 +471,20 @@ pub extern "system" fn Java_dev_anygeneric_blazeftc_BlazeFTC_setMotorPowers(
     _env: EnvUnowned, _class: JClass, module: jint, power0: jdouble, power1: jdouble, power2: jdouble, power3: jdouble
 ) {
     catch(|| {
+        let power = [power0, power1, power2, power3];
         if module == 0 {
-            HUB_0.get().unwrap().send_motor_commands([power0, power1, power2, power3])
+            HUB_0.get().unwrap().send_motor_commands(power);
         } else {
-            HUB_1.get().unwrap().send_motor_commands([power0, power1, power2, power3])
+            let hub = HUB_1.get().unwrap();
+            if hub.is_over_rs485() {
+                for (i, v) in power.into_iter().enumerate() {
+                    if v.is_finite() {
+                        hub.send_motor_command(i as u8, v as f32)
+                    }
+                }
+            } else {
+                hub.send_motor_commands(power);
+            }
         }
         //log::info!("No module found! m{} p{} pow{}", module, port, power)
     }, "set motor powers from java");
@@ -537,7 +545,7 @@ pub fn JNI_OnLoad_handler(initfunc: InitFunction) -> jint {
     android_logger::init_once(
         Config::default()
             .with_max_level(LevelFilter::Debug)
-            .with_tag("MyRust"),
+            .with_tag("BlazeFTC"),
     );
 
     log::info!("Rust logger initialized");

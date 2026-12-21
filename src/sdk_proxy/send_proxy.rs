@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::{panic, thread, vec};
 use std::time::{Duration, Instant};
 use crossbeam_channel::{select, unbounded, Receiver, Sender};
+use crate::catch;
 use crate::sdk_proxy::proxy::IdTransform;
 use crate::serialization::command::Command;
 use crate::serialization::lynx_commands::base_lynx_command::LynxCommand;
@@ -53,24 +54,12 @@ pub fn generate_write_sdk_proxy(
     let current_things_old = Arc::new(Mutex::new(vec![Instant::now(); u8::MAX as usize]));
     let current_things = current_things_old.clone();
     thread::spawn(move || {
-        match panic::catch_unwind(move || {
+        catch(move || {
             while running.load(Ordering::SeqCst) {
                 do_proxy(&regular_rx, &ftcsdk_rx, &current_things, &to_write, &packets_to_watch)
             }
-        }) {
-            Ok(_) => {}
-            Err(it) => {
-                log::info!("ERROR IN WRITE SDK PROXY {}", id);
-                if let Some(s) = it.downcast_ref::<&str>() {
-                    log::info!("Caught panic: {}", s);
-                } else if let Some(s) = it.downcast_ref::<String>() {
-                    log::info!("Caught panic: {}", s);
-                } else {
-                    log::info!("Caught unknown panic type");
-                }
-            }
-        };
-        println!("write sdk proxy exiting");
+        }, "write proxy");
+        panic!("write sdk proxy exiting");
     });
     //note to self. put MessageList in the proxy impl, and make a LynxHub method that turns LynxCommands into packets and sends them, returning the message id.
     (regular_tx, ftcsdk_tx, current_things_old)
@@ -87,7 +76,7 @@ fn do_proxy(regular_rx: &Receiver<Packets>, ftcsdk_rx: &Receiver<Packet>, curren
             if packets.is_empty() {
                 return;
             }
-            to_write.send(packets).unwrap();
+            to_write.send(packets).expect("failed to write out packets (reg proxy)");
         }
         recv(ftcsdk_rx) -> msg => {
             let mut packet = msg.expect("could not receive from ftcsdk tx");
@@ -109,9 +98,9 @@ fn do_proxy(regular_rx: &Receiver<Packets>, ftcsdk_rx: &Receiver<Packet>, curren
             packet.reference_number = transform.new_id;
             packet.message_number = transform.new_id; //TODO: determine if this is... a good idea
             packet.checksum = packet.checksum(); //set checksum whoops
-            let mut lock = packets_to_watch.lock().unwrap();
+            let mut lock = packets_to_watch.lock().expect("couldn't lock packets to watch?");
             lock.push(transform);
-            to_write.send(packet.into()).unwrap();
+            to_write.send(packet.into()).expect("failed to write out packets (ftc sdk)");
         }
     };
 }

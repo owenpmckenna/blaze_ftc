@@ -1,3 +1,4 @@
+use std::error::Error;
 use std::fmt::Binary;
 use std::io::{Cursor, Read};
 use byteorder::{BigEndian, LittleEndian, ReadBytesExt};
@@ -91,27 +92,17 @@ impl Gamepad {
             .join(" ");                       // Join them into a single string without spaces
         log::info!("gamepad: {}", str);
     }
-    pub fn read_into(&mut self, buf: &[u8]) {
-        //Self::print_bits(buf);
+    pub fn read_into(&mut self, buf: &[u8]) -> Result<(), Box<dyn Error>> {
         let mut cursor: Cursor<&[u8]> = Cursor::new(buf);
-        /*cursor.read_u8().unwrap();
-        cursor.read_u8().unwrap();
-        cursor.read_u8().unwrap();
-        cursor.read_u8().unwrap();
-        cursor.read_u8().unwrap();
-
-        cursor.read_u8().unwrap();//read the id, i think this is always 5
-        self.id = cursor.read_i32::<LittleEndian>().unwrap();
-        self.timestamp = cursor.read_i64::<LittleEndian>().unwrap();*/
         let mut buffer = [0u8; 18];
-        cursor.read_exact(&mut buffer).unwrap();
-        self.left_stick_x = cursor.read_f32::<BigEndian>().unwrap();
-        self.left_stick_y = cursor.read_f32::<BigEndian>().unwrap();
-        self.right_stick_x = cursor.read_f32::<BigEndian>().unwrap();
-        self.right_stick_y = cursor.read_f32::<BigEndian>().unwrap();
-        self.left_trigger = cursor.read_f32::<BigEndian>().unwrap();
-        self.right_trigger = cursor.read_f32::<BigEndian>().unwrap();
-        let buttons = cursor.read_i32::<BigEndian>().unwrap();
+        cursor.read_exact(&mut buffer)?;
+        self.left_stick_x = cursor.read_f32::<BigEndian>()?;
+        self.left_stick_y = cursor.read_f32::<BigEndian>()?;
+        self.right_stick_x = cursor.read_f32::<BigEndian>()?;
+        self.right_stick_y = cursor.read_f32::<BigEndian>()?;
+        self.left_trigger = cursor.read_f32::<BigEndian>()?;
+        self.right_trigger = cursor.read_f32::<BigEndian>()?;
+        let buttons = cursor.read_i32::<BigEndian>()?;
         self.touchpad_finger_1  = (buttons & 0x20000) != 0;
         self.touchpad_finger_2  = (buttons & 0x10000) != 0;
         self.touchpad           = (buttons & 0x08000) != 0;
@@ -130,6 +121,7 @@ impl Gamepad {
         self.back               = (buttons & 0x00004) != 0;
         self.left_bumper        = (buttons & 0x00002) != 0;
         self.right_bumper       = (buttons & 0x00001) != 0;
+        Ok(())
     }
 }
 

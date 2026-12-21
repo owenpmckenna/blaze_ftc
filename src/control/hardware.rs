@@ -18,6 +18,7 @@ use crate::{HUB_0, HUB_1};
 use crate::sdk_proxy::send_proxy::register_packet;
 use crate::sdk_proxy::send_proxy::register_packets;
 use crate::serialization::command::Command;
+use crate::telemetry::telemetry::get_allowed_to_send_dangerous_packets;
 
 ///this should be on by default, it represents whether we do motor power caching or not.
 /// it should only be turned off for debugging purposes, where you want to test worst-case timing
@@ -36,7 +37,7 @@ pub struct LynxHub {
     pub sender: Sender<Packets>,
     pub sdk_proxy: UnderlyingHw,
     pub receiver: Receiver<Packet>,
-    last_packet: AtomPtr<(Packet, Instant)>,
+    last_packet: AtomPtr<(Packet, Instant, bool, bool)>,
     last_packet_rec: AtomPtr<(Packet, Instant)>,
     last_lockout_reset: AtomPtr<Instant>,
 }
@@ -62,7 +63,7 @@ impl Direction {
 impl LynxHub {
     pub fn new(module: Module, out: Sender<Packets>, sdk_proxy: UnderlyingHw, receiver: Receiver<Packet>, is_over_rs: bool) -> LynxHub {
         let bd = bounded(1);
-        bd.0.send(()).unwrap();
+        bd.0.send(()).expect("couldn't put RS485 clean flag");
         LynxHub {
             module,
             last_motor_powers: [AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0)],
@@ -76,7 +77,7 @@ impl LynxHub {
                 true => {Some(bd)}
                 false => {None}
             },
-            last_packet: AtomPtr::new((Packet::null(), Instant::now())),
+            last_packet: AtomPtr::new((Packet::null(), Instant::now(), get_allowed_to_send_dangerous_packets(), false)),
             last_packet_rec: AtomPtr::new((Packet::null(), Instant::now())),
             last_lockout_reset: AtomPtr::new(Instant::now()),
         }
@@ -85,6 +86,9 @@ impl LynxHub {
         if self.motor_directions[motor].load(Ordering::SeqCst) {
             Forwards
         } else {Backwards}
+    }
+    pub fn is_over_rs485(&self) -> bool {
+        self.is_over_rs.is_some()
     }
     pub fn should_consume(&self, data: &Packet) -> Option<Data> {
         if data.src_module_addr == self.module.module_addr {
@@ -124,10 +128,14 @@ impl LynxHub {
             match w.1.recv_timeout(Duration::from_millis(25)) {
                 Ok(_) => {}
                 Err(it) => {
+                    if it.is_disconnected() {
+                        panic!("ERROR: RS485 WAKEUP DISCONNECTED! THIS SHOULD NOT HAPPEN! NOTIFY MAINTAINER")
+                    }
                     let last_reset = self.last_lockout_reset.swap(Instant::now());
                     let last = self.last_packet.get_ref();
                     let last_rec = self.last_packet_rec.get_ref();
-                    log::info!("Error trying to send on RS485! {}, us: {}, last packet: {}, elapsed: {} ms, last packet rec: {}, elapsed: {}", it, pck, last.0, last.1.elapsed().as_millis(), last_rec.0, last_rec.1.elapsed().as_millis());
+                    log::info!("Error trying to send on RS485! {}, us: {}, last packet: {}, elapsed: {} ms, last packet sent during opmode: {}, two packets ago during opmode: {}, last packet rec: {}, elapsed: {}",
+                        it, pck, last.0, last.1.elapsed().as_millis(), last.2, last.3, last_rec.0, last_rec.1.elapsed().as_millis());
                     if last_reset.elapsed().as_millis() > 25 {
                         log::info!("just continuing despite lockout! check:{}", pck.checksum)
                         //Just continue. The packet will be written to the line.
@@ -139,7 +147,8 @@ impl LynxHub {
                 }
             };
             log::trace!("done waiting on rs485, nm:{}", pck.message_number);
-            self.last_packet.swap((pck.clone(), Instant::now()));
+            let (_, _, prev_during_run, _) = *self.last_packet.get_ref();
+            self.last_packet.swap((pck.clone(), Instant::now(), get_allowed_to_send_dangerous_packets(), prev_during_run));
         }
     }
     fn prepare_send_packet(&'static self, mut packet: Packet) -> (Packet, u8) {
@@ -248,7 +257,7 @@ impl LynxHub {
             };
             let last_power = self.last_motor_powers[i].load(Ordering::SeqCst);
             if last_power.abs_diff(power as i32) <= MOTOR_CACHING_THRESHOLD.load(Ordering::SeqCst) {
-                //always actually pass on 0 values to shut motors off. this is very important.
+                //always actually pass on 0 values to shut motors off
                 if !(power == 0 && last_power != 0) && DO_MOTOR_CACHING.load(Ordering::SeqCst) {
                     return None; //don't need to send this it's the same value!
                 }

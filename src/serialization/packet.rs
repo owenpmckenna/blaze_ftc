@@ -238,6 +238,7 @@ mod tests {
     use crate::serialization::command_data::CommandData;
     use crate::serialization::command_utils::ModuleType::Lynx;
     use crate::serialization::command_utils::RESPONSE_BIT;
+    use crate::serialization::i2c_comms::i2c_device::I2CDeviceResult::Packet;
     use crate::serialization::lynx_commands::lynx_commands::{LynxGetBulkDataResponseData, MotorData};
     use super::*;
 
@@ -247,8 +248,8 @@ mod tests {
         println!("Packet alignment: {}", align_of::<Packet>());
         println!("Command size: {}", size_of::<Command>());
         println!("Command alignment: {}", align_of::<Command>());
-        println!("payload_data: {}", offset_of!(Packet, payload_data));
-        println!("checksum: {}", offset_of!(Packet, checksum));
+        //println!("payload_data: {}", offset_of!(Packet, payload_data));
+        //println!("checksum: {}", offset_of!(Packet, checksum));
     }
     #[test]
     fn bulk_works() {
@@ -259,7 +260,7 @@ mod tests {
             analog: [random(), random(), random(), random()],
         };
         let serialized: Vec<u8> = bulk.clone().into();
-        let deserialized = LynxGetBulkDataResponseData::from_bytes(0 | RESPONSE_BIT, &serialized, 0).unwrap();
+        let deserialized = LynxGetBulkDataResponseData::from_bytes(0 | RESPONSE_BIT, &serialized, 0).expect("couldn't deserialize bulk packet");
         println!("eq: {}", bulk == deserialized);
         println!("a: {}", bulk);
         println!("b: {}", deserialized);

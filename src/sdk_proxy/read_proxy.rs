@@ -101,7 +101,7 @@ fn get_interface_query_tracker() -> &'static (Sender<()>, Receiver<()>) {
     INTERFACE_QUERY_TRACKER.get_or_init(|| unbounded())
 }
 pub fn ask_for_interface_query() {
-    get_interface_query_tracker().0.send(()).unwrap();
+    get_interface_query_tracker().0.send(()).expect("fail to send in interface query tracker");
 }
 fn has_interface_query() -> bool {
     get_interface_query_tracker().1.try_recv().is_ok()

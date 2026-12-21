@@ -32,12 +32,12 @@ impl Telemetry {
     pub fn new(running: &'static AtomicBool) -> Telemetry {
         let (tx, rx) = unbounded();
         thread::spawn(move || {
-            let vm = JAVA_VM.get().unwrap();
+            let vm = JAVA_VM.get().expect("fail to get JVM (tele)");
             catch(move || {
                 vm.attach_current_thread(move |env: &mut Env| -> Result<(), Error> {
                     log::info!("started telemetry!");
                     //let class = env.find_class("dev/anygeneric/blazeftc/BlazeFTC")?;
-                    let object: &JObject = BLAZEFTC_CLASS.get().unwrap().as_obj();
+                    let object: &JObject = BLAZEFTC_CLASS.get().expect("tele fail to get BLAZE CLASS").as_obj();
                     let mut data = vec![TelemetryData::new_f64("".to_string(), 0f64); 0];
                     let mut timer = TelemetryTimers::new(&mut data);
 
@@ -106,9 +106,8 @@ impl Telemetry {
             //log::info!("telemetry rx size: {}", rx.len());
         }
         timer.waited();
-        if timer.need_to_send() && data.is_some() {
-            let it = data.take().unwrap();
-            Self::process_data(cache, it);
+        if data.is_some() && timer.need_to_send() {
+            Self::process_data(cache, data.take().expect("tele data somehow null idk"));
             timer.new_data();
         }
         match data {
@@ -117,7 +116,7 @@ impl Telemetry {
                 timer.push(cache);
                 timer.reset_last_sent();
                 if running {
-                    Self::send_all_telemetry(cache, env, obj).unwrap();
+                    Self::send_all_telemetry(cache, env, obj).expect("failed to send all telemetry");
                 } else {
                     sleep(Duration::from_millis(75));
                     cache.clear();//do not keep old data, obv
@@ -136,12 +135,12 @@ impl Telemetry {
         //maybe i should update telemetry in java when i get a piece of data twice. idk.
         let mut option = Some(it);
         let mut x = 0;
-        while x < cache.len() && option.is_some() {
-            option = cache[x].combine(option.unwrap());
+        while x < cache.len() && let Some(td) = option {
+            option = cache[x].combine(td);
             x += 1;
         }
-        if option.is_some() {
-            cache.push(option.unwrap())
+        if let Some(td) = option {
+            cache.push(td);
         }
     }
     fn send_all_telemetry(cache: &mut Vec<TelemetryData>, env: &mut Env, obj: &JObject) -> Result<(), Box<dyn std::error::Error>> {
@@ -154,7 +153,7 @@ impl Telemetry {
                 let name = env.new_string(i.name.clone())?;
                 let data = Some(Arc::new(env.new_global_ref(name)?));
                 i.string_jni_loc = data;
-                i.string_jni_loc.as_ref().unwrap().as_obj().into()
+                i.string_jni_loc.as_ref().expect("can't happen: jni_string_loc just failed").as_obj().into()
             };
             match &i.data {
                 TelemetryType::String(it) => {
@@ -193,7 +192,8 @@ pub(crate) fn load_class<'a>(env: &mut Env<'a>, class_loader: &JClassLoader<'a>,
     class_loader.load_class(env, class_name).expect("could not load class")
 }
 fn get_static_bool_field<'a>(env: &mut Env<'a>, cls: &JClass<'a>, field_name: &JNIStr) -> bool {
-    env.get_static_field(cls, field_name, jni_sig!("Z")).unwrap().z().unwrap()
+    env.get_static_field(cls, field_name, jni_sig!("Z")).expect("fail to get static field")
+        .z().expect("failed to get static field's bool")
 }
 fn check_dangerous_commands<'a>(env: &mut Env<'a>, class: &JClass<'a>) {
     //let classLoader = get_class_loader(env, obj);

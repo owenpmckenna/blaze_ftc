@@ -19,7 +19,7 @@ use spin_sleep::sleep;
 pub fn start_usb_write_thread() -> Sender<Packets> {
     let (tx, rx) = unbounded();
     thread::spawn(move || {
-        let vm = JAVA_VM.get().unwrap();
+        let vm = JAVA_VM.get().expect("fail to get JVM from USB write thread");
         let res = vm.attach_current_thread(move |env: &mut Env| -> Result<(), jni::errors::Error> {
             let mut rx = rx;
             let object: &JObject = BLAZEFTC_CLASS.get().unwrap().as_obj();
@@ -87,7 +87,9 @@ fn do_read_thread(env: &mut Env, blazeftc: &JClass, vec: &mut [u8], bytes: &JByt
     if !*assume_lock {
         while pos <= 1 {
             while pos == 0 {
-                do_read(env, blazeftc, vec, bytes, 0, 1);
+                if vec[0] != FRAME_BYTES[0] {
+                    do_read(env, blazeftc, vec, bytes, 0, 1);
+                }
                 if vec[pos] == FRAME_BYTES[0] {
                     log::info!("usb read good byte 1: {}", vec[0]);
                     pos = 1;
@@ -100,7 +102,14 @@ fn do_read_thread(env: &mut Env, blazeftc: &JClass, vec: &mut [u8], bytes: &JByt
                 pos = 2;
             } else {
                 log::info!("usb read bad byte 2: {}", vec[1]);
-                pos = 0;//reset if bad
+                if vec[pos] == FRAME_BYTES[0] {
+                    log::info!("usb 2nd byte maybe good? resetting");
+                    vec[0] = vec[1];
+                    pos = 0;
+                } else {
+                    vec[0] = 0;
+                    pos = 0; //reset if bad
+                }
             }
         }
         log::info!("usb read good bytes locked");

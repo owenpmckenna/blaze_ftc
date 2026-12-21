@@ -20,7 +20,7 @@ impl TimingAnalyzer {
     }
     pub fn update(&self, dur: Duration) {
         let millis = dur.subsec_millis();
-        let mut ravg = self.rolling_avg.lock().unwrap();
+        let mut ravg = self.rolling_avg.lock().expect("couldn't lock rolling avg");
         ravg.update(dur.subsec_millis());
         self.avg.store(ravg.avg(), Ordering::SeqCst);
         if self.min.load(Ordering::SeqCst) > millis {
