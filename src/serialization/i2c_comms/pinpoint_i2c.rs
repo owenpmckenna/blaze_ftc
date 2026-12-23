@@ -5,7 +5,7 @@ use std::panic::UnwindSafe;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use crossbeam_channel::Sender;
+use crossbeam_channel::{unbounded, Receiver, Sender};
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use num_traits::ToBytes;
 use crate::control::hardware::{Direction, LynxHub};
@@ -23,7 +23,8 @@ pub struct PinpointI2C {
     bus: u8,
     i2c_addr: u8,
     packets_in_flight: Arc<Mutex<Vec<u8>>>,
-    pub mistake_alert_sender: Option<Sender<Instant>>
+    pub mistake_alert_sender: Option<Sender<Instant>>,
+    wait_set_pos: (Sender<(f32, f32, f32)>, Receiver<(f32, f32, f32)>)
 }
 impl I2CDevice<PinpointSnapshot, PinpointRegister> for PinpointI2C {
     fn get_location(&self) -> (&'static LynxHub, u8, u8) {
@@ -39,7 +40,21 @@ impl I2CDevice<PinpointSnapshot, PinpointRegister> for PinpointI2C {
     }
 
     fn send_bulk_read(&self) {
+        if let Ok((x, y, rad)) = self.wait_set_pos.1.try_recv() {
+            self.set_pos(Pod::X, x);
+            self.set_pos(Pod::Y, y);
+            self.set_heading(rad);
+        }
         self.fire_bulk_read_request();
+    }
+
+    fn send_device_message(&mut self, msg: String) {
+        //x,y,orientation
+        let mut split = msg.split(",").into_iter();
+        let x: f32 = split.next().unwrap().parse().unwrap();
+        let y: f32 = split.next().unwrap().parse().unwrap();
+        let rad: f32 = split.next().unwrap().parse().unwrap();
+        self.wait_set_pos.0.send((x, y, rad)).unwrap();
     }
 }
 impl PinpointI2C {
@@ -50,7 +65,8 @@ impl PinpointI2C {
             bus,
             i2c_addr,
             packets_in_flight: Arc::new(Mutex::new(vec![])),
-            mistake_alert_sender: None
+            mistake_alert_sender: None,
+            wait_set_pos: unbounded()
         }
     }
     fn get_2nd_delay() -> Option<u64> {
@@ -92,6 +108,7 @@ impl PinpointI2C {
             i2c_addr: self.i2c_addr,
             packets_in_flight: self.packets_in_flight.clone(),
             mistake_alert_sender: None,
+            wait_set_pos: self.wait_set_pos.clone()
         };
         Box::new(move || {
             pin.fire_bulk_read_request();
@@ -167,6 +184,7 @@ pub struct PinpointSnapshot {
     pub y_velocity: f32,
     pub h_velocity: f32
 }
+
 impl PinpointSnapshot {
     const MM_TO_IN: f32 = 1f32/25.4f32;
     fn new(data: &[u8]) -> Result<PinpointSnapshot, Box<dyn Error>> {

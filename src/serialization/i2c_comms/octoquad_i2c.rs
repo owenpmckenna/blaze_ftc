@@ -8,7 +8,7 @@ use crate::serialization::i2c_comms::octoquad_i2c::RegisterType::{Int16, Int32, 
 use crate::serialization::i2c_comms::pinpoint_i2c::{PinpointI2C, PinpointSnapshot};
 use crate::serialization::lynx_commands::base_lynx_command::LynxCommand;
 use crate::serialization::lynx_commands::lynx_commands::LynxI2CWriteReadMultipleBytesCommandData;
-use crossbeam_channel::Sender;
+use crossbeam_channel::{unbounded, Receiver, Sender};
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -22,7 +22,8 @@ pub struct OctoQuadI2C {
 	i2c_addr: u8,
 	packets_in_flight: Arc<Mutex<Vec<u8>>>,
 	pub mistake_alert_sender: Option<Sender<Instant>>,
-	read_mode: ReadMode
+	read_mode: ReadMode,
+	wait_set_pos: (Sender<(f32, f32, f32)>, Receiver<(f32, f32, f32)>)
 }
 impl I2CDevice<OctoQuadSnapshot, OctoQuadRegisters> for OctoQuadI2C {
 	fn get_location(&self) -> (&'static LynxHub, u8, u8) {
@@ -38,7 +39,19 @@ impl I2CDevice<OctoQuadSnapshot, OctoQuadRegisters> for OctoQuadI2C {
 	}
 
 	fn send_bulk_read(&self) {
+		if let Ok((x, y, rad)) = self.wait_set_pos.1.try_recv() {
+			self.write_position(x, y, rad);
+		}
 		self.fire_bulk_read_request();
+	}
+
+	fn send_device_message(&mut self, msg: String) {
+		//x,y,orientation
+		let mut split = msg.split(",").into_iter();
+		let x: f32 = split.next().unwrap().parse().unwrap();
+		let y: f32 = split.next().unwrap().parse().unwrap();
+		let rad: f32 = split.next().unwrap().parse().unwrap();
+		self.wait_set_pos.0.send((x, y, rad)).unwrap();
 	}
 }
 impl OctoQuadI2C {
@@ -49,7 +62,8 @@ impl OctoQuadI2C {
 			i2c_addr,
 			packets_in_flight: Arc::new(Mutex::new(vec![])),
 			mistake_alert_sender: None,
-			read_mode
+			read_mode,
+			wait_set_pos: unbounded()
 		}
 	}
 	pub fn fire_bulk_read_request(&self) {
@@ -66,7 +80,8 @@ impl OctoQuadI2C {
 			i2c_addr: self.i2c_addr,
 			packets_in_flight: self.packets_in_flight.clone(),
 			mistake_alert_sender: None,
-			read_mode: self.read_mode
+			read_mode: self.read_mode,
+			wait_set_pos: self.wait_set_pos.clone()
 		};
 		Box::new(move || {
 			quad.fire_bulk_read_request();
@@ -86,6 +101,27 @@ impl OctoQuadI2C {
 			i2c_start_addr
 		})
 	}
+	fn write_position(&self, x: f32, y: f32, rad: f32) {
+		const IN_TO_MM: f32 = 25.4;
+		self.write_register(LOCALIZER_X, (x * IN_TO_MM) as i16);
+		self.write_register(LOCALIZER_Y, (y * IN_TO_MM) as i16);
+		self.write_register(LOCALIZER_H, (x * 5000.0) as i16);
+	}
+	/*    public void setLocalizerPose(int posX_mm, int posY_mm, float heading_rad)
+    {
+        verifyInitialization();
+
+        ByteBuffer buf = ByteBuffer.allocate(6);
+        buf.order(OCTOQUAD_ENDIAN);
+
+        buf.putShort((short)posX_mm);
+        buf.putShort((short)posY_mm);
+        buf.putShort((short) (heading_rad / SCALAR_LOCALIZER_HEADING));
+
+        writeContiguousRegisters(Register.LOCALIZER_X, Register.LOCALIZER_H, buf.array());
+    }
+*/
+
 }
 
 

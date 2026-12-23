@@ -6,7 +6,7 @@ use std::thread;
 use std::thread::sleep;
 use std::time::Duration;
 use crossbeam_channel::{Sender, Receiver, select, unbounded, never};
-use crate::{catch, get_prop, get_property_channels, get_property_names, properties_contains, put_prop, reset_properties};
+use crate::{catch, get_prop, get_property_channels, get_property_names, properties_contains, put_prop, reset_properties, HUB_0, HUB_1};
 use crate::control::gamepad::Gamepad;
 use crate::control::hardware::{LynxHub};
 use crate::control::hardware::UnderlyingHw::DirectProxy;
@@ -49,7 +49,7 @@ impl Robot {
     pub fn new(hub_0: &'static LynxHub, hub_1: Option<&'static LynxHub>,
                gamepad_receiver: &'static Receiver<(Vec<u8>, Vec<u8>)>, telemetry: &'static Telemetry,
                initializer: fn(&mut Robot) -> ())-> Robot {
-        Self::kill_channel();
+        while let Ok(_) = Self::kill_channel().1.try_recv() {}
         Self::is_running().store(true, Ordering::SeqCst);
         Robot {
             hub_0,
@@ -88,6 +88,7 @@ impl Robot {
         if let Some(h1) = self.hub_1 {
             while let Ok(_) = h1.receiver.try_recv() {}
         }
+        while let Ok(_) = Self::kill_channel().1.try_recv() {}
         init(&mut self);
         log::info!("ran init function");
 
@@ -280,6 +281,17 @@ impl Robot {
     pub fn add_i2c_device<Device: 'static, T: 'static, R: 'static>(&mut self, device: Box<Device>, handlers: Vec<Box<dyn I2CDeviceHandler<Device, T, R>>>) where Device: I2CDevice<T, R>, R: Into<u8>, T: TryFrom<(u8, Vec<u8>)> {
         let both = I2CDevicePair { device, handlers };
         self.i2c_devices.push(Mutex::new(Box::new(both)));
+    }
+    pub fn send_i2c_device_message(&self, ctrl_hub: bool, bus: u8, id: u8, msg: String) {
+        for i in &self.i2c_devices {
+            let mut lock = i.lock().unwrap();
+            let (ch, b, i) = lock.get_device_location();
+            let oh = if ctrl_hub {HUB_0.get().unwrap()} else {HUB_1.get().unwrap()};
+            if ch.module.module_addr == oh.module.module_addr && b == bus && i == id {
+                lock.send_device_message(msg);
+                return;
+            }
+        }
     }
     pub fn add_update_processor(&mut self, func: fn(&mut MainThread, &Box<dyn ThreadSafe>) -> ()) {
         self.init_update_processors.push(func);

@@ -527,7 +527,7 @@ pub extern "system" fn Java_dev_anygeneric_blazeftc_BlazeFTC_read(
 pub extern "system" fn Java_dev_anygeneric_blazeftc_BlazeFTC_close(_env: EnvUnowned, _class: JClass) {
     log::info!("trying to stop...");
     set_allowed_to_send_dangerous_packets(false);
-    KILL_CHANNEL.get().expect("could not access kill channel???")
+    KILL_CHANNEL.get_or_init(|| unbounded())
         .0.send(()).expect("could not send kill message???");
     log::info!("sent stop command");
 }
