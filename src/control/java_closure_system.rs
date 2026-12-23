@@ -44,7 +44,7 @@ impl I2CDeviceHandler<PinpointI2C, PinpointSnapshot, PinpointRegister> for JNICr
     //o=outer, i=inner
 }
 impl JNICrossPinpointHandler {
-    pub fn put_on_robot(robot: &mut Robot, orders: &mut Vec<Order>) -> Option<()> {
+    pub fn put_on_robot(robot: &mut Robot, orders: &mut Vec<Order>, mut handlers: Vec<Box<dyn I2CDeviceHandler<PinpointI2C, PinpointSnapshot, PinpointRegister>>>) -> Option<()> {
         log::info!("running jni put on robot: {:?}, {:?}, {:?}, {:?}",
             robot.get_property("internalPinpointHub"),
             robot.get_property("internalPinpointBus"),
@@ -81,7 +81,8 @@ impl JNICrossPinpointHandler {
 
         let cb_name = robot.get_property("internalPinpointCallbackName")?;
         let handler = Self::new(cb_name, robot, sch);
-        robot.add_i2c_device(Box::new(pinpoint), vec![Box::new(handler)]);
+        handlers.push(Box::new(handler));
+        robot.add_i2c_device(Box::new(pinpoint), handlers);
         Some(())
     }
     fn new(name: String, robot: &mut Robot, scheduled: bool) -> JNICrossPinpointHandler {
@@ -121,7 +122,7 @@ impl I2CDeviceHandler<OctoQuadI2C, OctoQuadSnapshot, OctoQuadRegisters> for JNIC
     //o=outer, i=inner
 }
 impl JNICrossOctoQuadHandler {
-    pub fn put_on_robot(robot: &mut Robot, orders: &mut Vec<Order>) -> Option<()> {
+    pub fn put_on_robot(robot: &mut Robot, orders: &mut Vec<Order>, mut handlers: Vec<Box<dyn I2CDeviceHandler<OctoQuadI2C, OctoQuadSnapshot, OctoQuadRegisters>>>) -> Option<()> {
         log::info!("running jni oc put on robot: {:?}, {:?}, {:?}, {:?}, {:?}",
             robot.get_property("internalOctoquadHub"),
             robot.get_property("internalOctoquadBus"),
@@ -158,7 +159,8 @@ impl JNICrossOctoQuadHandler {
 
         let cb_name = robot.get_property("internalOctoquadCallbackName")?;
         let handler = Self::new(cb_name, robot, sch);
-        robot.add_i2c_device(Box::new(octoquad), vec![Box::new(handler)]);
+        handlers.push(Box::new(handler));
+        robot.add_i2c_device(Box::new(octoquad), handlers);
         Some(())
     }
     fn new(name: String, robot: &mut Robot, scheduled: bool) -> Self {
